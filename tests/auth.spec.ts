@@ -136,14 +136,25 @@ test.describe("contratos do SDK com respostas simuladas (não validam OAuth real
         await route.fulfill({ json: {} });
       },
     );
+    const signups: unknown[] = [];
+    await page.route("**/auth/v1/signup**", (route) => {
+      signups.push(route.request().postDataJSON());
+      return route.fulfill({ json: {} });
+    });
     await page.goto("/conta/entrar/");
     await page.getByRole("button", { name: "Criar conta com e-mail" }).click();
     await page.getByLabel("E-mail", { exact: true }).fill("teste@example.test");
-    await page
-      .getByLabel("Senha", { exact: true })
-      .fill("synthetic-password-123");
-    await page.getByRole("button", { name: "Cadastrar", exact: true }).click();
+    const password = page.getByLabel("Senha", { exact: true });
+    const signup = page.getByRole("button", { name: "Cadastrar", exact: true });
+    await expect(password).toHaveAttribute("minlength", "8");
+    await password.fill("Test123");
+    await signup.click();
+    expect(await password.evaluate((input: HTMLInputElement) => input.validity.tooShort)).toBe(true);
+    expect(signups).toEqual([]);
+    await password.fill("Test123!");
+    await signup.click();
     await expect(page.getByRole("status")).toContainText("Confira seu e-mail");
+    expect(signups).toEqual([expect.objectContaining({ password: "Test123!" })]);
     await page.getByRole("link", { name: "Esqueci minha senha" }).click();
     await expect(
       page.getByRole("heading", { level: 1, name: "Criar conta", exact: true }),
@@ -213,22 +224,127 @@ test.describe("contratos do SDK com respostas simuladas (não validam OAuth real
     await expect(page).toHaveURL(/\/conta\/callback\/$/);
     await expect(page.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
   });
-  test("token de recuperação verificado permite redefinir senha", async ({
-    page,
-  }) => {
-    await page.goto("/conta/callback/?token_hash=synthetic&type=recovery");
-    await expect(page.getByLabel("Nova senha", { exact: true })).toBeVisible();
-    await expect(page).toHaveURL(/\/conta\/callback\/$/);
-    await page
-      .getByLabel("Nova senha", { exact: true })
-      .fill("new-synthetic-password-123");
-    await page
-      .getByLabel("Confirmar nova senha")
-      .fill("new-synthetic-password-123");
-    await page.getByRole("button", { name: "Salvar nova senha" }).click();
-    await expect(page.getByRole("status")).toContainText("Senha atualizada");
+  test("confirmação só verifica o token após o clique e aceita links antigos", async ({ page }) => {
+    const verifications: unknown[] = [];
+    await page.route("**/auth/v1/verify", (route) => {
+      verifications.push(route.request().postDataJSON());
+      return route.fulfill({ json: session });
+    });
+
+    // A primeira visita simula a abertura do mesmo link por um scanner.
+    const link = "/conta/callback/?token_hash=synthetic-confirmation&type=signup";
+    const confirm = page.getByRole("button", { name: "Confirmar meu e-mail" });
+    await page.goto(link);
+    await expect(confirm).toBeEnabled();
+    await expect(page).toHaveURL("/conta/callback/");
+    expect(verifications).toEqual([]);
+    await page.goto(link);
+    await confirm.click();
+    await expect(page.getByRole("status")).toContainText("E-mail confirmado");
+    expect(verifications).toEqual([
+      expect.objectContaining({ token_hash: "synthetic-confirmation", type: "signup" }),
+    ]);
+    await expect(page.getByRole("link", { name: "Abrir perfil real" })).toBeVisible();
     await expect(page.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
   });
+
+  test("recuperação exige clique, usa sessão isolada e aceita oito caracteres", async ({ page }) => {
+    const verifications: unknown[] = [];
+    const updates: unknown[] = [];
+    const requests: string[] = [];
+    const recoverySession = { ...session, access_token: "synthetic-recovery-session" };
+    page.on("request", (request) => requests.push(request.url()));
+    await page.route("**/auth/v1/verify", (route) => {
+      verifications.push(route.request().postDataJSON());
+      return route.fulfill({ json: recoverySession });
+    });
+    await page.route("**/auth/v1/user", (route) => {
+      if (route.request().method() !== "PUT") return route.fulfill({ json: user });
+      expect(route.request().headers().authorization).toBe("Bearer synthetic-recovery-session");
+      updates.push(route.request().postDataJSON());
+      return route.fulfill({ json: user });
+    });
+    await page.route("**/auth/v1/logout?scope=global", (route) => {
+      expect(route.request().headers().authorization).toBe("Bearer synthetic-recovery-session");
+      return route.fulfill({ status: 204 });
+    });
+
+    // Começar com uma sessão comum não deve habilitar a troca de senha.
+    await page.addInitScript((existing) => {
+      localStorage.setItem("sb-auth-auth-token", JSON.stringify(existing));
+    }, { ...session, expires_at: Math.floor(Date.now() / 1000) + 3600 });
+
+    await page.goto("/conta/callback/#token_hash=synthetic-reset&type=recovery");
+    const validateLink = page.getByRole("button", { name: "Validar link de recuperação" });
+    const password = page.getByLabel("Nova senha", { exact: true });
+    await expect(validateLink).toBeEnabled();
+    await expect(page).toHaveURL("/conta/callback/");
+    await expect(password).toHaveCount(0);
+    expect(verifications).toEqual([]);
+    expect(requests.filter((url) => url.includes("synthetic-reset"))).toEqual([]);
+    await validateLink.click();
+    await expect(password).toBeVisible();
+    expect(verifications).toEqual([
+      expect.objectContaining({ token_hash: "synthetic-reset", type: "recovery" }),
+    ]);
+    const storage = await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }));
+    expect(storage).toContain("synthetic-test-token");
+    expect(storage).not.toContain("synthetic-recovery-session");
+    expect(storage).not.toContain("synthetic-reset");
+
+    const confirm = page.getByLabel("Confirmar nova senha");
+    const save = page.getByRole("button", { name: "Salvar nova senha" });
+    await expect(password).toHaveAttribute("minlength", "8");
+    await expect(confirm).toHaveAttribute("minlength", "8");
+    await password.fill("Test123");
+    await confirm.fill("Test123");
+    await save.click();
+    expect(await password.evaluate((input: HTMLInputElement) => input.validity.tooShort)).toBe(true);
+    expect(updates).toEqual([]);
+    await password.fill("Test123!");
+    await confirm.fill("Test123?");
+    await save.click();
+    await expect(page.getByRole("status")).toHaveText("As senhas precisam ser iguais.");
+    expect(updates).toEqual([]);
+    await confirm.fill("Test123!");
+    await save.click();
+    await expect(page.getByRole("status")).toHaveText("Senha atualizada. Entre novamente com a nova senha.");
+    expect(updates).toEqual([expect.objectContaining({ password: "Test123!" })]);
+    await expect(password).toHaveCount(0);
+  });
+
+  for (const type of ["signup", "recovery"]) {
+    test(`links de ${type} inválidos, expirados e usados não liberam acesso`, async ({ page }) => {
+      let consumed = false;
+      await page.route("**/auth/v1/verify", (route) => {
+        const { token_hash, type: requestedType } = route.request().postDataJSON();
+        expect(requestedType).toBe(type);
+        if (token_hash === "one-time" && !consumed) {
+          consumed = true;
+          return route.fulfill({ json: session });
+        }
+        return route.fulfill({
+          status: 403,
+          json: { error_code: "otp_expired", msg: "Raw Supabase error" },
+        });
+      });
+
+      const button = page.getByRole("button", {
+        name: type === "signup" ? "Confirmar meu e-mail" : "Validar link de recuperação",
+      });
+      await page.goto(`/conta/callback/#token_hash=one-time&type=${type}`);
+      await button.click();
+      await expect(page.getByRole("status")).toContainText(
+        type === "signup" ? "E-mail confirmado" : "Link verificado",
+      );
+      for (const token of ["invalid", "expired", "one-time"]) {
+        await page.goto(`/conta/callback/#token_hash=${token}&type=${type}`);
+        await button.click();
+        await expect(page.getByRole("status")).toContainText("Link inválido, expirado ou já utilizado");
+        await expect(page.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
+      }
+    });
+  }
   test("sessão rejeitada pelo servidor não consulta perfil", async ({
     page,
   }) => {
@@ -258,12 +374,7 @@ test.describe("contratos do SDK com respostas simuladas (não validam OAuth real
     );
     expect(reads).toEqual([]);
   });
-  test("confirmação e troca PKCE usam o SDK e não aceitam callback expirado", async ({
-    page,
-  }) => {
-    await page.goto("/conta/callback/?token_hash=synthetic&type=signup");
-    await expect(page.getByRole("status")).toContainText("E-mail confirmado");
-    await expect(page.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
+  test("troca PKCE com identificador de fluxo usa o SDK", async ({ page }) => {
     await page.addInitScript(() =>
       localStorage.setItem(
         "sb-auth-auth-token-flow-11111111111111111111111111111111-code-verifier",
@@ -276,14 +387,20 @@ test.describe("contratos do SDK com respostas simuladas (não validam OAuth real
     await expect(page.getByRole("status")).toContainText(
       "Autenticação concluída",
     );
-    await page.route("**/auth/v1/verify", (route) =>
-      route.fulfill({
-        status: 403,
-        json: { error_code: "otp_expired", msg: "Token expired" },
-      }),
+  });
+  test("recuperação PKCE legada orienta a pedir um novo link", async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        "sb-auth-auth-token-flow-11111111111111111111111111111111-code-verifier",
+        JSON.stringify("synthetic-verifier/recovery"),
+      );
+    });
+    const logout = page.waitForRequest("**/auth/v1/logout?scope=local");
+    await page.goto(
+      "/conta/callback/?code=synthetic-code&sb_flow_id=11111111111111111111111111111111",
     );
-    await page.goto("/conta/callback/?token_hash=expired&type=recovery");
-    await expect(page.getByRole("status")).toContainText("Link inválido");
+    await expect(page.getByRole("status")).toContainText("Solicite um novo link de recuperação");
+    expect((await logout).method()).toBe("POST");
     await expect(page.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
   });
   test("Google inicia PKCE com callback permitido", async ({ page }) => {

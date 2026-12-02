@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { callbackUrl, getAuthClient, providers } from "./client";
 import { markInvitationAuth } from "@/modules/groups/invitation-context";
 import { useAuth } from "./provider";
+import { minimumPasswordLength } from "./password";
 export function AuthForm({ reset = false, invitation = false }: {
   reset?: boolean;
   invitation?: boolean;
@@ -22,6 +23,10 @@ export function AuthForm({ reset = false, invitation = false }: {
     const values = new FormData(event.currentTarget);
     const email = String(values.get("email")).trim().toLowerCase();
     const password = String(values.get("password") || "");
+    if (signup && password.length < minimumPasswordLength) {
+      setMessage(`Use pelo menos ${minimumPasswordLength} caracteres.`);
+      return;
+    }
     setBusy(true);
     setMessage("");
     try {
@@ -112,7 +117,7 @@ export function AuthForm({ reset = false, invitation = false }: {
               type="password"
               autoComplete={signup ? "new-password" : "current-password"}
               required
-              minLength={signup ? 12 : undefined}
+              minLength={signup ? minimumPasswordLength : undefined}
               maxLength={128}
               disabled={!configured || busy}
             />
@@ -120,7 +125,7 @@ export function AuthForm({ reset = false, invitation = false }: {
         )}
         {signup && (
           <p>
-            Use pelo menos 12 caracteres. O e-mail precisa ser confirmado antes
+            Use pelo menos {minimumPasswordLength} caracteres. O e-mail precisa ser confirmado antes
             de entrar.
           </p>
         )}
