@@ -14,8 +14,6 @@ type AuthState = {
   user: User | null;
   loading: boolean;
   error: string;
-  recovery: boolean;
-  setRecovery: (value: boolean) => void;
   profile: ProfileState | null;
   setDisplayName: (id: string, name: string) => void;
 };
@@ -27,7 +25,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => !!process.env.NEXT_PUBLIC_SUPABASE_URL && !!process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
   );
   const [error, setError] = useState("");
-  const [recovery, setRecovery] = useState(false);
   const [profile, setProfile] = useState<ProfileState | null>(null);
   const userId = user?.id;
   useEffect(() => {
@@ -52,7 +49,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (current === revision) setLoading(false);
       }
     }
-    const { data } = client.auth.onAuthStateChange((event, session) => {
+    const { data } = client.auth.onAuthStateChange((_event, session) => {
       const current = ++revision;
       clearTimeout(timer);
       const id = session?.user.id;
@@ -60,11 +57,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         expectedId = id;
         setUser(null);
         setProfile(null);
-        setRecovery(false);
         setError("");
         setLoading(Boolean(id));
       }
-      if (event === "PASSWORD_RECOVERY") setRecovery(true);
       if (id) timer = setTimeout(() => void validate(id, current), 0);
       else setLoading(false);
     });
@@ -90,7 +85,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <Context.Provider value={{
-      user, loading, error, recovery, setRecovery,
+      user, loading, error,
       profile: user && profile?.id === user.id ? profile : null,
       setDisplayName: (id, name) => setProfile((current) => current?.id === id ? { id, name } : current),
     }}>

@@ -83,7 +83,8 @@ test("cadastro por convite continua após confirmação em outra aba", async ({ 
   await callback.route("**/rest/v1/rpc/list_group_members", (route) => route.fulfill({
     json: [{ user_id: person.id, is_admin: false, display_name: "Convidada Teste" }],
   }));
-  await callback.goto("/conta/callback/?type=signup&token_hash=synthetic-confirmation");
+  await callback.goto("/conta/callback/#type=signup&token_hash=synthetic-confirmation");
+  await callback.getByRole("button", { name: "Confirmar meu e-mail" }).click();
   await expect(callback).toHaveURL(new RegExp(`${path}$`));
   await expect(callback.getByText(group.name)).toHaveCount(0);
   await expect(callback.getByRole("main").getByText(person.email, { exact: true })).toBeVisible();
